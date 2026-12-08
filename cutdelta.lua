@@ -32,10 +32,10 @@ local cfg = {
   backS = 0.5,        -- s the car must be back on track before the excursion is over
   anchorS = 0.75,     -- s before the cut where the measuring starts
   pitLookback = 8,    -- s: time lost this long before entering the pit lane (slowing for it) is not time given back
-  debug = false,      -- status line on screen and CutDelta lines in the CSP log (incl. every clean lap's points)
+  debug = false,      -- status line on screen and CutDelta lines in the CSP log (incl. every clean lap's points); DEBUG_STEAM_IDS limits it to those PCs
 }
 
-local VERSION = 'v0.5'
+local VERSION = 'v0.6'
 local N = 1000 -- reference points per lap (about 4 m on a 4 km track)
 local SLOW_KMH = 30 -- slower than this the driving is not clean (standing starts, crawling)
 local F_MIN, F_MAX = 0.85, 1.5 -- pace factor limits
@@ -709,6 +709,19 @@ ac.onOnlineWelcome(function(message, config)
   cfg.anchorS = num('ANCHOR_S', cfg.anchorS)
   cfg.pitLookback = math.max(0, math.min(28, num('PIT_LOOKBACK_S', cfg.pitLookback))) -- the 0.25 s samples reach 30 s back
   cfg.debug = num('DEBUG', 0) == 1
+  -- DEBUG_STEAM_IDS: debug only on these players' PCs; everyone else runs quiet. Read as text, like SESSIONS (a list), because a
+  -- 17-digit Steam ID loses its last digits as a number
+  local debugIds, me = {}, nil
+  for i = 1, 8 do
+    local id = tostring(config:get('CUTDELTA', 'DEBUG_STEAM_IDS', '', i)):match('^%s*(%d+)%s*$')
+    if id then debugIds[#debugIds + 1] = id end
+  end
+  if cfg.debug and #debugIds > 0 then
+    local ok, id = pcall(ac.getUserSteamID)
+    me = ok and id and tostring(id) or '?'
+    cfg.debug = false
+    for _, id in ipairs(debugIds) do cfg.debug = cfg.debug or id == me end
+  end
   -- SESSIONS=QUALIFY,RACE is a list for CSP: get() returns only the first item, the others come with the offset argument
   local list = {}
   for i = 1, 3 do
@@ -718,7 +731,7 @@ ac.onOnlineWelcome(function(message, config)
   if #list > 0 then cfg.sessions = table.concat(list, ','):upper() end
   pcall(ac.log, string.format('CutDelta %s: welcome received, gain-mult=%.2f min-gain=%.2f sessions=%s start-lights=%s tyres-out=%d reference=%s debug=%s',
     VERSION, cfg.gainMult, cfg.minGain, cfg.sessions, tostring(cfg.startLights), allowedOut(), cfg.refUrl ~= '' and (referenceUrl() or '?') or 'none',
-    tostring(cfg.debug)))
+    tostring(cfg.debug) .. (me and string.format(' (only for DEBUG_STEAM_IDS %s; this PC is %s)', table.concat(debugIds, ','), me) or '')))
   if cfg.debug then
     local keys = {}
     for k in pairs(cfg) do keys[#keys + 1] = k end
