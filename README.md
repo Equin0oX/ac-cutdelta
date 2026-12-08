@@ -4,22 +4,22 @@ Track limits for Assetto Corsa servers, based on the time gained. When a driver 
 
 It is a CSP online script: the server sends it to every player, and each player's own game runs it for their car.
 
-Status: v0.6. 120 automatic tests. Driven on a local test server (CSP 3749): reference download, give-back, not given back, pit-entry report, and the session clock and high-frame-rate fixes work in game. The newest rule (a stale pace factor is capped at 1, see "How it judges") and the 30 s period are not driven yet. Not yet used in a race with several drivers.
+Status: v0.7. 141 automatic tests. Driven on a local test server (CSP 3749): reference download, give-back, not given back, pit-entry report, and the session clock and high-frame-rate fixes work in game. The newest rule (a stale pace factor is capped at 1, see "How it judges") and the 30 s period are not driven yet. Lap sharing (`COLLECT_LAPS`) works through a stock server for one driver (the own lap came back intact); not yet tried with a second driver. Not yet used in a race with several drivers.
 
 ## Install (server admin)
 
 1. Use the raw link of one release of `cutdelta.lua`:
-   `https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.6/cutdelta.lua`
+   `https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.7/cutdelta.lua`
    (or host the file somewhere public yourself and use that link).
 2. Make a reference lap for each car and layout you race, and put the files online (see [Set up the reference lap](#set-up-the-reference-lap)). Without one the script still works, but less fairly.
 3. In your server manager (ACSM: the event's CSP extra options box; Content Manager: the server preset's CSP extra options) add:
 
 ```ini
 [SCRIPT_...]
-SCRIPT = "https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.6/cutdelta.lua"
+SCRIPT = "https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.7/cutdelta.lua"
 
 [CUTDELTA]
-REFERENCE_URL = "https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.6/references/"
+REFERENCE_URL = "https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.7/references/"
 SESSIONS = RACE
 ```
 
@@ -29,7 +29,7 @@ Things that matter:
 
 - **Quote every URL.** CSP's ini reader treats `//` as the start of a comment, so an unquoted `https://...` reaches the script as `https:`. The script then logs `REFERENCE_URL reads "https:"`.
 - **Keep the section name exactly `[SCRIPT_...]`**, as for your other scripts.
-- **Pin links to a tag** (`refs/tags/v0.6`), never to `refs/heads/main`. With `main`, the script changes whenever someone pushes, and it runs on every player's PC. Anyone who can edit the file behind the link runs code on every player's PC, so keep two-factor login on the account that owns it.
+- **Pin links to a tag** (`refs/tags/v0.7`), never to `refs/heads/main`. With `main`, the script changes whenever someone pushes, and it runs on every player's PC. Anyone who can edit the file behind the link runs code on every player's PC, so keep two-factor login on the account that owns it.
 - **Turn off AC's own track-limit penalty** (or this script). With both, a driver is punished twice for one cut.
 - **Race starts:** in race sessions the script waits for tetematete's startLights.lua lights to go out, so formation laps are not judged. Without startLights, set `START_LIGHTS = 0`, or nothing is judged in the race.
 - **CSP version:** players need CSP with online scripts. It was tested on build 3749 on a CSP-only server (track name `csp/<build>/../<options>/../<track>`). Older builds back to 3465 run other online scripts; this one is untested there.
@@ -43,7 +43,7 @@ The gain is measured against a lap driven in advance. One file per car and track
 
 ```ini
 [SCRIPT_...]
-SCRIPT = "https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.6/cutdelta.lua"
+SCRIPT = "https://raw.githubusercontent.com/Equin0oX/ac-cutdelta/refs/tags/v0.7/cutdelta.lua"
 
 [CUTDELTA]
 DEBUG = 1
@@ -74,6 +74,22 @@ Any public HTTPS folder works: the script asks for `REFERENCE_URL` + the file na
 
 **4. Check it** (next section): the debug line should show `ref=file`.
 
+### Laps from other drivers too (v0.7)
+
+With `COLLECT_LAPS = 1`, every driver's script sends its best clean lap of the connection to the others (17 small messages over about 4 s, after any report). Only PCs with debug on write them to their log, so with `DEBUG_STEAM_IDS` set to your own ID, your log collects everyone's laps and the other drivers need nothing. `make_reference.py` lists each lap with the driver's name, picks the fastest of all, and shows the noise against everyone's laps.
+
+```ini
+[CUTDELTA]
+DEBUG = 1
+DEBUG_STEAM_IDS = <your Steam ID>
+COLLECT_LAPS = 1
+```
+
+- Laps only reach your log while you are connected. A lap the others send while you are away is lost.
+- Your own lap also comes back from the server. It is not logged twice: the log says `own lap ... came back from the server intact` when the sending works.
+- Everyone must drive the same car for a shared reference: the file is per car.
+- A driver could fake a lap. Fine among friends; leave `COLLECT_LAPS` off on race nights (the default), it only adds traffic.
+
 A new car or layout only needs its own file in the same folder and a new tag. For a car without a file, the script uses the driver's own fastest clean lap since joining, and before that a ghost running at the car's own speed. Both are less fair than a file, so make a file for every car and layout you race.
 
 ## Check that it works
@@ -88,9 +104,9 @@ DEBUG = 1
 DEBUG_STEAM_IDS = 76561198000000000
 ```
 
-Several IDs: separate them with commas. Your Steam ID (the 17-digit number, starting 7656) is on your Steam profile page (Account details), or in your own CSP log once you have joined with this setting: the line `CutDelta v0.6: welcome received ... debug=false (only for DEBUG_STEAM_IDS ...; this PC is 7656...)` shows the ID of the PC it ran on. A few short lines (`loaded`, `welcome received`, `reference loaded`) are always logged on every PC.
+Several IDs: separate them with commas. Your Steam ID (the 17-digit number, starting 7656) is on your Steam profile page (Account details), or in your own CSP log once you have joined with this setting: the line `CutDelta v0.7: welcome received ... debug=false (only for DEBUG_STEAM_IDS ...; this PC is 7656...)` shows the ID of the PC it ran on. A few short lines (`loaded`, `welcome received`, `reference loaded`) are always logged on every PC.
 
-- A line at the top left: `CutDelta v0.6  ref=file 85.760  f=1.000  judged=...`. `ref=file` means the reference lap loaded. `ref=own` or `ref=none` means it did not.
+- A line at the top left: `CutDelta v0.7  ref=file 85.760  f=1.000  judged=...`. `ref=file` means the reference lap loaded. `ref=own` or `ref=none` means it did not.
 - In the CSP log, on every client with or without DEBUG: `CutDelta: reference loaded from ...`, or `reference not loaded from ...: <why>`. The script tries 3 times, 10 s and 30 s apart; with `DEBUG = 1` it keeps trying every 30 s, so a file uploaded during the session is picked up without rejoining.
 - `judged=true` only in the sessions listed in `SESSIONS` (and in a race, only after the start lights). For a quick test, use `SESSIONS = PRACTICE,RACE`.
 - Cut a corner on purpose: the panel at the top centre shows `OFF TRACK +x s`, then `SLOW DOWN x s` with a countdown.
@@ -133,6 +149,7 @@ Several IDs: separate them with commas. Your Steam ID (the 17-digit number, star
 | `SETTLE_S` | 5 | seconds after a disturbance (pit lane, slow, off track, owing, not judged) before driving counts as clean |
 | `DEBUG` | 0 | 1 = status line on screen; `CutDelta:` lines in the CSP log, including every clean lap (needed to make a reference) and a trace every 0.25 s around each cut |
 | `DEBUG_STEAM_IDS` | (empty) | with `DEBUG = 1`: debug only on the PCs of these Steam IDs (comma separated). Empty: on every PC |
+| `COLLECT_LAPS` | 0 | 1 = every driver sends their best clean lap; debug PCs log them, for making a reference from everyone's laps |
 
 ## What the driver sees
 
@@ -162,6 +179,7 @@ Each driver's own PC judges their own car. Nothing is checked on the server, and
 
 ## Versions
 
+- **v0.7:** `COLLECT_LAPS`: a reference from the laps of every driver on the server, collected on your PC.
 - **v0.6:** `DEBUG_STEAM_IDS`: debug logging on chosen PCs only. A message never says a negative number of seconds left.
 - **v0.5:** the period is a constant 30 s (`PERIOD_S`, was 10 s + 5 s per second owed). The script's clock follows the session clock (it ran 4.7 % fast). The measuring start works above 60 fps (before, most gains read 0). A stale pace factor is capped at 1.
 - **v0.4:** first version driven in game. On-screen panel, pit-entry report, teleports, infield shortcuts, repeated cuts, frozen screens.

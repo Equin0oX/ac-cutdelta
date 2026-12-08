@@ -32,10 +32,11 @@ local cfg = {
   backS = 0.5,        -- s the car must be back on track before the excursion is over
   anchorS = 0.75,     -- s before the cut where the measuring starts
   pitLookback = 8,    -- s: time lost this long before entering the pit lane (slowing for it) is not time given back
+  collect = false,    -- COLLECT_LAPS=1: every driver's script sends its best clean lap to the others; DEBUG PCs log them (tools/make_reference.py)
   debug = false,      -- status line on screen and CutDelta lines in the CSP log (incl. every clean lap's points); DEBUG_STEAM_IDS limits it to those PCs
 }
 
-local VERSION = 'v0.6'
+local VERSION = 'v0.7'
 local N = 1000 -- reference points per lap (about 4 m on a 4 km track)
 local SLOW_KMH = 30 -- slower than this the driving is not clean (standing starts, crawling)
 local F_MIN, F_MAX = 0.85, 1.5 -- pace factor limits
@@ -63,7 +64,10 @@ local lastLapCount = nil -- to see the car cross the line
 local lastNotice, lastError = nil, nil
 local web_ = { tries = 0, nextTry = 0, busy = false }
 local outbox = {}
-local reportEvent
+local reportEvent, lapEvent
+local CHUNK, CHUNKS = 60, 17 -- COLLECT_LAPS: a lap goes out as 17 messages of 60 steps (ms between points, int16): under 175 bytes each
+local lapOut, nextLapSend, sentBest, sentMs = {}, 0, nil, nil -- the chunks still to send, the next send, the lap they belong to
+local incoming = {} -- laps being received, by sender index: {lapMs, steps = {[chunk] = {60 steps}}, got}
 local COL_OWE, COL_OK, COL_TXT = rgbm(1, 0.62, 0.15, 1), rgbm(0.3, 0.9, 0.45, 1), rgbm(1, 1, 1, 1)
 local COL_BAD, COL_DIM, COL_BG, COL_TRACK = rgbm(1, 0.3, 0.28, 1), rgbm(0.72, 0.74, 0.78, 1), rgbm(0.06, 0.07, 0.09, 0.86), rgbm(1, 1, 1, 0.14)
 local hudFlash = nil -- {text, color, until clock}: the outcome, shown for 3 s
@@ -83,7 +87,11 @@ local function send(event, data)
 end
 local function flush()
   local item = outbox[1]
-  if item and item.event(item.data) then table.remove(outbox, 1) end
+  if item then
+    if item.event(item.data) then table.remove(outbox, 1) end
+  elseif lapOut[1] and clock >= nextLapSend then -- a lap's chunks go only when no report waits, one every 0.25 s
+    if lapEvent(lapOut[1]) then table.remove(lapOut, 1) nextLapSend = clock + 0.25 end
+  end
 end
 
 local function allowedOut()
@@ -249,16 +257,38 @@ local function requestReference()
   end)
 end
 
+local function toMs(times)
+  local ms = {}
+  for k = 1, N + 1 do ms[k] = math.floor(times[k] * 1000 + 0.5) end
+  return ms
+end
+
 -- DEBUG: every clean lap goes to the CSP log in ms (a header, then 10 lines of 100 points), tools/make_reference.py makes a
--- reference file of it
-local function logLap(times)
+-- reference file of it. A lap received from another driver (COLLECT_LAPS) names the driver; all lines in one frame (never mixed)
+local function logLap(ms, carId, driver)
   if not cfg.debug then return end
-  local track, layout, carId = ids()
-  dlog('clean lap %.3f s on %s/%s/%s, %d points follow', times[N + 1], tostring(track), tostring(layout), tostring(carId), N + 1)
+  local track, layout, ownCar = ids()
+  dlog('clean lap %.3f s on %s/%s/%s, %d points follow%s', ms[N + 1] / 1000, tostring(track), tostring(layout), tostring(carId or ownCar), N + 1,
+    driver and (', driver ' .. driver) or '')
   for part = 0, 9 do
     local row = {}
-    for k = part * 100 + 1, part * 100 + 100 + (part == 9 and 1 or 0) do row[#row + 1] = math.floor(times[k] * 1000 + 0.5) end
+    for k = part * 100 + 1, part * 100 + 100 + (part == 9 and 1 or 0) do row[#row + 1] = ms[k] end
     dlog('lap points %d: %s', part + 1, table.concat(row, ','))
+  end
+end
+
+-- COLLECT_LAPS: this driver's best clean lap of the connection goes out in chunks (a newer best replaces what is still unsent)
+local function queueLap(ms)
+  local steps = {}
+  for k = 1, N do
+    steps[k] = ms[k + 1] - ms[k]
+    if steps[k] <= 0 or steps[k] > 32767 then return end -- does not fit an int16 (never on a real lap)
+  end
+  lapOut, sentMs = {}, ms
+  for c = 0, CHUNKS - 1 do
+    local m = { lapMs = ms[N + 1], chunk = c }
+    for i = 1, CHUNK do m['d' .. i] = steps[c * CHUNK + i] or 0 end
+    lapOut[#lapOut + 1] = m
   end
 end
 
@@ -271,7 +301,9 @@ local function finishLap(tLine)
       dlog('lap not used as reference: %d of %d points', filled, N - 1)
     else
       lap.times[1], lap.times[N + 1] = 0, total
-      logLap(lap.times)
+      local ms = toMs(lap.times)
+      logLap(ms)
+      if cfg.collect and (not sentBest or total < sentBest) then sentBest = total queueLap(ms) end
       recentLaps[#recentLaps + 1] = total
       if #recentLaps > 3 then table.remove(recentLaps, 1) end
       local cur = pendingRef and pendingRef[1] or ref
@@ -667,6 +699,37 @@ reportEvent = ac.OnlineEvent({
   if sender.index ~= 0 then ac.setMessage('Track limits', line:sub(21)) end
 end, ac.SharedNamespace.ServerScript)
 
+-- COLLECT_LAPS: other drivers' best clean laps. Only DEBUG PCs log them, and only complete and valid; the own lap comes back from
+-- the server too: it is not logged again, only compared with what was sent (a check of the whole way)
+local lapLayout = { key = ac.StructItem.key('CutDeltaLap'), lapMs = ac.StructItem.int32(), chunk = ac.StructItem.int16() }
+for i = 1, CHUNK do lapLayout['d' .. i] = ac.StructItem.int16() end
+lapEvent = ac.OnlineEvent(lapLayout, function(sender, m)
+  if not cfg.debug or not sender or m.chunk < 0 or m.chunk >= CHUNKS then return end
+  local r = incoming[sender.index]
+  if not r or r.lapMs ~= m.lapMs then r = { lapMs = m.lapMs, steps = {}, got = 0 } incoming[sender.index] = r end
+  if r.steps[m.chunk] then return end
+  local steps = {}
+  for i = 1, CHUNK do steps[i] = m['d' .. i] end -- copied: the message may be reused
+  r.steps[m.chunk], r.got = steps, r.got + 1
+  if r.got < CHUNKS then return end
+  incoming[sender.index] = nil
+  local ms = { 0 }
+  for k = 1, N do
+    local step = r.steps[math.floor((k - 1) / CHUNK)][(k - 1) % CHUNK + 1]
+    if step <= 0 then dlog('lap from car %d dropped: step %d is %d ms', sender.index, k, step) return end
+    ms[k + 1] = ms[k] + step
+  end
+  if ms[N + 1] ~= r.lapMs then dlog('lap from car %d dropped: points add up to %d ms, not %d', sender.index, ms[N + 1], r.lapMs) return end
+  if sender.index == 0 then
+    local same = sentMs ~= nil
+    for k = 1, N + 1 do same = same and sentMs[k] == ms[k] end
+    dlog('own lap %.3f s came back from the server %s', r.lapMs / 1000, same and 'intact (lap sharing works)' or 'CHANGED (lap sharing is broken)')
+    return
+  end
+  local okCar, carId = pcall(ac.getCarID, sender.index)
+  logLap(ms, okCar and carId or nil, sender:driverName())
+end, ac.SharedNamespace.ServerScript)
+
 -- tetematete's startLights.lua (same key and layout, so both scripts receive it): the lights go out at startTime + delayTime on the
 -- session clock; the latest message wins (an F1-style hold sends a second one, a restart a new one)
 ac.OnlineEvent({
@@ -708,6 +771,7 @@ ac.onOnlineWelcome(function(message, config)
   cfg.backS = num('BACK_S', cfg.backS)
   cfg.anchorS = num('ANCHOR_S', cfg.anchorS)
   cfg.pitLookback = math.max(0, math.min(28, num('PIT_LOOKBACK_S', cfg.pitLookback))) -- the 0.25 s samples reach 30 s back
+  cfg.collect = num('COLLECT_LAPS', 0) == 1
   cfg.debug = num('DEBUG', 0) == 1
   -- DEBUG_STEAM_IDS: debug only on these players' PCs; everyone else runs quiet. Read as text, like SESSIONS (a list), because a
   -- 17-digit Steam ID loses its last digits as a number
@@ -729,8 +793,8 @@ ac.onOnlineWelcome(function(message, config)
     if item ~= '' then list[#list + 1] = item end
   end
   if #list > 0 then cfg.sessions = table.concat(list, ','):upper() end
-  pcall(ac.log, string.format('CutDelta %s: welcome received, gain-mult=%.2f min-gain=%.2f sessions=%s start-lights=%s tyres-out=%d reference=%s debug=%s',
-    VERSION, cfg.gainMult, cfg.minGain, cfg.sessions, tostring(cfg.startLights), allowedOut(), cfg.refUrl ~= '' and (referenceUrl() or '?') or 'none',
+  pcall(ac.log, string.format('CutDelta %s: welcome received, gain-mult=%.2f min-gain=%.2f sessions=%s start-lights=%s tyres-out=%d collect-laps=%s reference=%s debug=%s',
+    VERSION, cfg.gainMult, cfg.minGain, cfg.sessions, tostring(cfg.startLights), allowedOut(), tostring(cfg.collect), cfg.refUrl ~= '' and (referenceUrl() or '?') or 'none',
     tostring(cfg.debug) .. (me and string.format(' (only for DEBUG_STEAM_IDS %s; this PC is %s)', table.concat(debugIds, ','), me) or '')))
   if cfg.debug then
     local keys = {}
@@ -747,4 +811,5 @@ if __TEST then
   __TEST.setRef = setRef
   __TEST.state = function() return { ref = ref, refSource = refSource, debt = debt, cfg = cfg, lost = debt and lost(), lastF = lastF, clock = clock } end
   __TEST.parse = parseReference
+  __TEST.report = function(d) send(reportEvent, d) end
 end

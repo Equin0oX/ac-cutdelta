@@ -20,7 +20,7 @@ def documents():
 
 
 LOGS = [os.path.join(documents(), "Assetto Corsa", "logs", "custom_shaders_patch.log")]
-HEAD = re.compile(r"CutDelta: t=\S+ clean lap ([\d.]+) s on ([^/\s]*)/([^/\s]*)/([^,\s]*), (\d+) points follow")
+HEAD = re.compile(r"CutDelta: t=\S+ clean lap ([\d.]+) s on ([^/\s]*)/([^/\s]*)/([^,\s]*), (\d+) points follow(?:, driver (.+?))?\s*$")
 PART = re.compile(r"CutDelta: t=\S+ lap points (\d+): ([\d,]+)\s*$")
 N = 1000
 
@@ -31,7 +31,7 @@ def read_laps(path):
         for line in f:
             m = HEAD.search(line)
             if m:
-                cur = {"time": float(m.group(1)), "track": m.group(2), "layout": m.group(3), "car": m.group(4), "points": [], "next": 1}
+                cur = {"time": float(m.group(1)), "track": m.group(2), "layout": m.group(3), "car": m.group(4), "driver": m.group(6), "points": [], "next": 1}
                 laps.append(cur)
                 continue
             m = PART.search(line)
@@ -81,21 +81,21 @@ def main(argv=None):
     if not laps:
         sys.exit("no complete clean lap in %s (DEBUG=1 on the server? the game wipes the log when it starts)" % path)
     for i, l in enumerate(laps, 1):
-        print("%2d  %8.3f s  %s/%s/%s" % (i, l["time"], l["track"], l["layout"], l["car"]))
+        print("%2d  %8.3f s  %s/%s/%s  %s" % (i, l["time"], l["track"], l["layout"], l["car"], l["driver"] or "own lap"))
     pick = laps[a.lap - 1] if a.lap else min(laps, key=lambda l: l["time"])
     others = [l for l in laps if l is not pick and (l["track"], l["layout"]) == (pick["track"], pick["layout"])]
     if others:
         print("noise: the largest gain a clean lap shows against the chosen lap (set MIN_GAIN_S above the largest):")
         for l in others:
             g, at = noise(l["points"], pick["points"])
-            print("  %8.3f s lap: %.3f s at %.0f %% of the lap" % (l["time"], g, at * 100))
+            print("  %8.3f s lap (%s): %.3f s at %.0f %% of the lap" % (l["time"], l["driver"] or "own", g, at * 100))
     car = a.car or pick["car"]
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, "%s__%s__%s.csv" % (pick["track"], pick["layout"], car))
     rows = [",".join(str(v) for v in pick["points"][i:i + 100]) for i in range(0, N + 1, 100)]
     with open(out, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# CutDelta reference: lap %.3f s on %s/%s driven with %s, from %s\n" % (pick["time"], pick["track"], pick["layout"], pick["car"],
-                                                                                    os.path.basename(path)))
+        f.write("# CutDelta reference: lap %.3f s on %s/%s driven with %s%s, from %s\n" % (pick["time"], pick["track"], pick["layout"], pick["car"],
+                                                                                      " by " + pick["driver"] if pick["driver"] else "", os.path.basename(path)))
         f.write("\n".join(rows) + "\n")
     print("wrote", os.path.abspath(out), "(lap %.3f s)" % pick["time"])
     return out
